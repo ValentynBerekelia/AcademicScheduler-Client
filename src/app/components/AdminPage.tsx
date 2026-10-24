@@ -5,9 +5,10 @@ import { SaturdayManagement } from './SaturdayManagement';
 import { UserManagement } from './UserManagement';
 import { CancellationsManagement } from './CancellationsManagement';
 import { ExamsManagement } from './ExamsManagement';
-import { LayoutDashboard, Users, Calendar, XCircle, ChevronRight, DatabaseZap, AlertTriangle, CheckCircle2, Loader2, GraduationCap } from 'lucide-react';
+import { ScheduleConstructor } from './ScheduleConstructor';
+import { LayoutDashboard, Users, Calendar, XCircle, ChevronRight, DatabaseZap, AlertTriangle, CheckCircle2, Loader2, GraduationCap, LayoutGrid } from 'lucide-react';
 
-type AdminSection = 'saturdays' | 'users' | 'cancellations' | 'exams' | 'reseed' | null;
+type AdminSection = 'constructor' | 'saturdays' | 'users' | 'cancellations' | 'exams' | 'reseed' | null;
 
 interface AdminPageProps {
   profile: UserProfile;
@@ -21,6 +22,15 @@ export function AdminPage({ profile, onLogout, onBack, onProfileRefresh, onCabin
   const [section, setSection] = useState<AdminSection>(null);
 
   const SECTIONS = [
+    {
+      key: 'constructor' as AdminSection,
+      icon: LayoutGrid,
+      title: 'Конструктор розкладу',
+      description: 'Ручне створення розкладу групи: чернетка, перетягування пар, публікація',
+      color: 'text-indigo-600',
+      bg: 'bg-indigo-50',
+      border: 'border-indigo-200',
+    },
     {
       key: 'saturdays' as AdminSection,
       icon: Calendar,
@@ -116,6 +126,8 @@ export function AdminPage({ profile, onLogout, onBack, onProfileRefresh, onCabin
               </button>
             ))}
           </div>
+        ) : section === 'constructor' ? (
+          <ScheduleConstructor />
         ) : section === 'saturdays' ? (
           <SaturdayManagement onBack={() => setSection(null)} />
         ) : section === 'users' ? (

@@ -677,3 +677,224 @@ export async function getFreeRooms(date: string, semesterClassId: number): Promi
   }
   return r.json();
 }
+
+// ── Admin: schedule constructor ───────────────────────────────────────────────
+
+export type PlanStatus = 'Draft' | 'Published' | 'Archived';
+
+export interface SchedulePlanDto {
+  id: string;
+  semesterId: number;
+  groupId: number;
+  status: PlanStatus;
+  version: number;
+  slotCount: number | null;
+  author: string | null;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt: string | null;
+  note: string | null;
+}
+
+export interface PlanSlotDto {
+  id: string;
+  day: string;
+  semesterClassId: number;
+  weekType: number;
+  subjectForSite: string | null;
+  lessonType: string | null;
+  linkToMeeting: string | null;
+  teacherId: number | null;
+  teacherName: string | null;
+  roomId: number | null;
+  roomName: string | null;
+}
+
+export interface PlanSlotRequest {
+  day: string;
+  semesterClassId: number;
+  weekType: number;
+  subjectForSite: string | null;
+  lessonType: string | null;
+  linkToMeeting: string | null;
+  teacherId: number | null;
+  roomId: number | null;
+}
+
+export interface PlanConflictDto {
+  kind: 'group' | 'teacher' | 'room' | 'stream';
+  message: string;
+  otherGroupId: number | null;
+  otherGroupTitle: string | null;
+  isStream: boolean;
+}
+
+export interface PlanIssueDto {
+  slotId: string | null;
+  kind: string;
+  message: string;
+}
+
+export type PlanAuditAction =
+  | 'DraftCreated' | 'SlotAdded' | 'SlotMoved' | 'SlotEdited' | 'SlotRemoved'
+  | 'SlotsReplaced' | 'Published' | 'Unpublished' | 'Restored' | 'DraftDeleted';
+
+export interface PlanAuditDto {
+  id: string;
+  planId: string | null;
+  at: string;
+  action: PlanAuditAction;
+  userId: number;
+  userName: string | null;
+  subject: string | null;
+  message: string;
+}
+
+export interface SlotSaveResult {
+  slot: PlanSlotDto;
+  streamWith: string[];
+}
+
+/** Thrown when the server refuses a placement; `conflicts` says why. */
+export class PlanConflictError extends Error {
+  conflicts: PlanConflictDto[];
+  constructor(conflicts: PlanConflictDto[]) {
+    super(conflicts[0]?.message || 'Конфлікт у розкладі');
+    this.name = 'PlanConflictError';
+    this.conflicts = conflicts;
+  }
+}
+
+export interface ConstructorMetaDto {
+  classes: { id: number; name: string | null; start: string | null; end: string | null }[];
+  days: string[];
+  groups: { id: number; title: string | null; hasDraft: boolean; isManual: boolean }[];
+}
+
+export interface PlanCardDto {
+  subject: string;
+  lessonType: string | null;
+  teacherId: number | null;
+  teacherName: string | null;
+  roomId: number | null;
+  roomName: string | null;
+}
+
+export interface OccupancyDto {
+  day: string;
+  semesterClassId: number;
+  weekType: number;
+  groupId: number;
+  groupTitle: string | null;
+  subject: string | null;
+  teacherId: number | null;
+  teacherName: string | null;
+  roomId: number | null;
+  roomName: string | null;
+}
+
+const PLANS = () => `${API_BASE_URL}/admin/schedule-plans`;
+const CONSTRUCTOR = () => `${API_BASE_URL}/admin/schedule-constructor`;
+
+async function planFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(url, { credentials: 'include', ...init });
+  if (r.status === 409) {
+    const body = await r.json();
+    throw new PlanConflictError(body.conflicts ?? body.errors ?? []);
+  }
+  if (!r.ok) throw new Error((await r.text()) || 'Помилка запиту');
+  return r.status === 204 ? (undefined as T) : r.json();
+}
+
+function jsonBody(method: string, body: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+export function getConstructorMeta(semesterId: number): Promise<ConstructorMetaDto> {
+  return planFetch(`${CONSTRUCTOR()}/meta?semesterId=${semesterId}`);
+}
+
+export function getPlanCards(semesterId: number, groupId: number, planId?: string): Promise<PlanCardDto[]> {
+  const params = new URLSearchParams({ semesterId: String(semesterId), groupId: String(groupId) });
+  if (planId) params.set('planId', planId);
+  return planFetch(`${CONSTRUCTOR()}/cards?${params}`);
+}
+
+export function getOccupancy(semesterId: number, groupId: number): Promise<OccupancyDto[]> {
+  return planFetch(`${CONSTRUCTOR()}/occupancy?semesterId=${semesterId}&groupId=${groupId}`);
+}
+
+export function getCellFreeRooms(
+  semesterId: number, groupId: number, day: string, semesterClassId: number,
+  weekType: number, teacherId?: number | null,
+): Promise<{ id: number; name: string | null }[]> {
+  const params = new URLSearchParams({
+    semesterId: String(semesterId), groupId: String(groupId), day,
+    semesterClassId: String(semesterClassId), weekType: String(weekType),
+  });
+  if (teacherId != null) params.set('teacherId', String(teacherId));
+  return planFetch(`${CONSTRUCTOR()}/free-rooms?${params}`);
+}
+
+export function getSchedulePlans(semesterId: number, groupId: number): Promise<SchedulePlanDto[]> {
+  return planFetch(`${PLANS()}?semesterId=${semesterId}&groupId=${groupId}`);
+}
+
+/** Change log of a group's hand-built schedule, newest first. */
+export function getPlanHistory(
+  semesterId: number, groupId: number, limit = 100,
+): Promise<PlanAuditDto[]> {
+  const params = new URLSearchParams({
+    semesterId: String(semesterId), groupId: String(groupId), limit: String(limit),
+  });
+  return planFetch(`${PLANS()}/history?${params}`);
+}
+
+export function openSchedulePlanDraft(semesterId: number, groupId: number): Promise<SchedulePlanDto> {
+  return planFetch(PLANS(), jsonBody('POST', { semesterId, groupId }));
+}
+
+export function getPlanSlots(planId: string): Promise<PlanSlotDto[]> {
+  return planFetch(`${PLANS()}/${planId}/slots`);
+}
+
+export function addPlanSlot(planId: string, req: PlanSlotRequest): Promise<SlotSaveResult> {
+  return planFetch(`${PLANS()}/${planId}/slots`, jsonBody('POST', req));
+}
+
+export function updatePlanSlot(planId: string, slotId: string, req: PlanSlotRequest): Promise<SlotSaveResult> {
+  return planFetch(`${PLANS()}/${planId}/slots/${slotId}`, jsonBody('PUT', req));
+}
+
+/** Replaces every lesson in the draft at once — used by "clear all" and by undoing it. */
+export function replacePlanSlots(planId: string, slots: PlanSlotRequest[]): Promise<PlanSlotDto[]> {
+  return planFetch(`${PLANS()}/${planId}/slots`, jsonBody('PUT', slots));
+}
+
+export function deletePlanSlot(planId: string, slotId: string): Promise<void> {
+  return planFetch(`${PLANS()}/${planId}/slots/${slotId}`, { method: 'DELETE' });
+}
+
+export function deleteSchedulePlan(planId: string): Promise<void> {
+  return planFetch(`${PLANS()}/${planId}`, { method: 'DELETE' });
+}
+
+export function validateSchedulePlan(planId: string): Promise<{ errors: PlanIssueDto[]; warnings: PlanIssueDto[] }> {
+  return planFetch(`${PLANS()}/${planId}/validate`, { method: 'POST' });
+}
+
+export function publishSchedulePlan(planId: string): Promise<SchedulePlanDto> {
+  return planFetch(`${PLANS()}/${planId}/publish`, { method: 'POST' });
+}
+
+export function restoreSchedulePlan(planId: string): Promise<SchedulePlanDto> {
+  return planFetch(`${PLANS()}/${planId}/restore`, { method: 'POST' });
+}
+
+export function unpublishSchedulePlan(planId: string): Promise<{ restoredSlots: number }> {
+  return planFetch(`${PLANS()}/${planId}/unpublish`, { method: 'POST' });
+}
+
+export function getAllRooms(): Promise<{ id: number; name: string | null }[]> {
+  return planFetch(`${API_BASE_URL}/rooms`);
+}

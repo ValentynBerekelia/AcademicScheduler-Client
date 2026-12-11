@@ -56,7 +56,9 @@ function sortExams(exams: ExamDto[]): ExamDto[] {
 /** «До екзамену з … залишилось N днів» — the nearest exam or credit (consultations are skipped). */
 export function ExamCountdownCard({ exams }: { exams: ExamDto[] }) {
   const today = localToday();
-  const upcoming = sortExams(exams).filter(e => e.type !== 'Consultation' && daysUntil(e.date, today) >= 0);
+  // A cancelled exam is not something to count down to
+  const upcoming = sortExams(exams)
+    .filter(e => e.type !== 'Consultation' && !e.isCancelled && daysUntil(e.date, today) >= 0);
   const next = upcoming[0];
   if (!next) return null;
 
@@ -128,7 +130,8 @@ export function SessionTimeline({ exams }: { exams: ExamDto[] }) {
   const items = sortExams(exams).filter(e => daysUntil(e.date, today) >= -PAST_DAYS_ON_TIMELINE);
   if (items.length === 0) return null;
 
-  const remaining = items.filter(e => e.type !== 'Consultation' && daysUntil(e.date, today) >= 0).length;
+  const remaining = items
+    .filter(e => e.type !== 'Consultation' && !e.isCancelled && daysUntil(e.date, today) >= 0).length;
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
@@ -173,13 +176,17 @@ export function SessionTimeline({ exams }: { exams: ExamDto[] }) {
                     {EXAM_TYPE_LABELS[exam.type]}
                   </span>
                 </div>
-                <p className={`text-sm font-medium leading-snug ${past ? 'line-through text-gray-500' : 'text-gray-900'}`}>
+                <p className={`text-sm font-medium leading-snug ${past || exam.isCancelled ? 'line-through text-gray-500' : 'text-gray-900'}`}>
                   {exam.subject}
                 </p>
                 <p className="text-[11px] text-gray-500">
                   {[exam.startTime, exam.room].filter(Boolean).join(' · ') || ' '}
                 </p>
-                {!past && (
+                {exam.isCancelled ? (
+                  <p className="text-[11px] font-medium text-red-600">
+                    скасовано{exam.note ? ` — ${exam.note}` : ''}
+                  </p>
+                ) : !past && (
                   <p className={`text-[11px] font-medium ${isToday ? 'text-rose-600' : 'text-emerald-700'}`}>
                     {isToday ? 'сьогодні' : days === 1 ? 'завтра' : `через ${days} ${pluralDays(days)}`}
                   </p>
@@ -189,6 +196,93 @@ export function SessionTimeline({ exams }: { exams: ExamDto[] }) {
           );
         })}
       </ol>
+    </div>
+  );
+}
+
+// ── Session strip in the week grid ───────────────────────────────────────────
+
+export const EXAM_TYPE_CARD: Record<ExamType, string> = {
+  Exam: 'bg-rose-50 border-rose-200',
+  Credit: 'bg-violet-50 border-violet-200',
+  Consultation: 'bg-sky-50 border-sky-200',
+};
+
+const EXAM_TYPE_TEXT: Record<ExamType, string> = {
+  Exam: 'text-rose-700',
+  Credit: 'text-violet-700',
+  Consultation: 'text-sky-700',
+};
+
+/**
+ * Height of one exam card in the week grid. The strip is sized from this so that every
+ * day column reserves the same space and the lesson rows below stay aligned.
+ */
+export const SESSION_CARD_HEIGHT = 68;
+const SESSION_CARD_GAP = 6;
+
+export function sessionStripHeight(maxExamsOnADay: number): number {
+  if (maxExamsOnADay <= 0) return 0;
+  return maxExamsOnADay * SESSION_CARD_HEIGHT
+    + (maxExamsOnADay - 1) * SESSION_CARD_GAP
+    + 12; // padding
+}
+
+/** Groups exams by their date, newest rules of the day first. */
+export function examsByDate(exams: ExamDto[]): Map<string, ExamDto[]> {
+  const map = new Map<string, ExamDto[]>();
+  for (const exam of sortExams(exams)) {
+    const list = map.get(exam.date);
+    if (list) list.push(exam);
+    else map.set(exam.date, [exam]);
+  }
+  return map;
+}
+
+/**
+ * The exams and credits of one day, shown above that day's lessons. The faculty's session
+ * PDFs carry no start time, so a card states the subject, the examiner and the room instead
+ * of taking a place in the time grid.
+ */
+export function SessionDayStrip({ exams, height }: { exams: ExamDto[]; height?: number }) {
+  if (height === undefined && exams.length === 0) return null;
+
+  return (
+    <div
+      className="px-2 pt-2 space-y-1.5"
+      style={height ? { height: height, boxSizing: 'border-box' } : undefined}
+    >
+      {exams.map(exam => (
+        <div
+          key={exam.id}
+          style={{ height: SESSION_CARD_HEIGHT }}
+          className={`rounded-lg border px-2 py-1.5 overflow-hidden ${
+            exam.isCancelled ? 'bg-gray-50 border-gray-200 opacity-75' : EXAM_TYPE_CARD[exam.type]
+          }`}
+          title={exam.isCancelled
+            ? `Скасовано — ${EXAM_TYPE_LABELS[exam.type]}: ${exam.subject}${exam.note ? `. ${exam.note}` : ''}`
+            : `${EXAM_TYPE_LABELS[exam.type]}: ${exam.subject}${exam.teacherName ? ` — ${exam.teacherName}` : ''}${exam.room ? `, ауд. ${exam.room}` : ''}`}
+        >
+          <p className={`text-[9px] font-bold uppercase tracking-wide ${
+            exam.isCancelled ? 'text-red-600' : EXAM_TYPE_TEXT[exam.type]
+          }`}>
+            {exam.isCancelled ? `${EXAM_TYPE_LABELS[exam.type]} — скасовано` : EXAM_TYPE_LABELS[exam.type]}
+            {exam.startTime && !exam.isCancelled && (
+              <span className="font-semibold normal-case"> · {exam.startTime}</span>
+            )}
+          </p>
+          <p className={`text-[11px] font-semibold leading-tight line-clamp-2 ${
+            exam.isCancelled ? 'line-through text-gray-500' : 'text-gray-900'
+          }`}>
+            {exam.subject}
+          </p>
+          <p className="text-[10px] text-gray-600 truncate">
+            {exam.isCancelled && exam.note
+              ? exam.note
+              : [exam.teacherName, exam.room && `ауд. ${exam.room}`].filter(Boolean).join(' · ')}
+          </p>
+        </div>
+      ))}
     </div>
   );
 }

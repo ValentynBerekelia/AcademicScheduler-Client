@@ -7,7 +7,7 @@ import {
 import { Calendar, Clock, ChevronLeft, ChevronRight, Printer, DoorOpen } from 'lucide-react';
 import { ProfileDropdown } from './ProfileDropdown';
 import { FreeRoomsModal } from './FreeRoomsModal';
-import { ExamCountdownCard, SessionTimeline } from './ExamWidgets';
+import { ExamCountdownCard, SessionTimeline, SessionDayStrip, examsByDate, sessionStripHeight } from './ExamWidgets';
 import { useIsMobile } from './ui/use-mobile';
 import { SlotCard, ScheduleDisplayContext, displayOptionsFrom, useScheduleDisplay, cardHeight } from './ScheduleDisplay';
 
@@ -99,7 +99,7 @@ function parseTime(t: string): number {
   return h * 60 + m;
 }
 
-function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellHeight }: {
+function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellHeight, dayExams, sessionHeight }: {
   day: WeekDayDto;
   allClassNames: string[];
   cancellationMap: Map<number, string | null>; // semesterClassId -> meetingLink (null=cancelled)
@@ -107,6 +107,10 @@ function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellH
   nowMin: number;
   // Fixed card height in the week grid; undefined on phones (cards follow their content)
   cellHeight?: number;
+  // Exams and credits of this day, shown above the lessons
+  dayExams?: ExamDto[];
+  // Shared height of the session strip, so lesson rows stay aligned across the week
+  sessionHeight?: number;
 }) {
   const dayLabel = DAY_NAMES[day.dayName] ?? day.dayName;
   const slotByClass = new Map(day.slots.map(s => [s.className ?? String(s.semesterClassId), s]));
@@ -125,6 +129,9 @@ function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellH
         <p className={`font-semibold text-sm ${isToday ? 'text-white' : 'text-gray-900'}`}>{dayLabel}</p>
         <p className={`text-xs ${isToday ? 'text-emerald-100' : 'text-gray-500'}`}>{formatDate(day.date)}</p>
         {isToday && <p className="text-[10px] text-emerald-200 font-medium mt-0.5">сьогодні</p>}
+        {day.isOutsideSemester && !isToday && (
+          <p className="text-[10px] text-gray-400 mt-0.5">занять немає</p>
+        )}
         {!isToday && day.isReplacement && day.replacesDay && (
           <p className="text-xs text-amber-700 mt-1 font-medium">
             відробіток за {DAY_NAMES[day.replacesDay] ?? day.replacesDay}
@@ -136,6 +143,9 @@ function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellH
           </p>
         )}
       </div>
+      {(sessionHeight || (dayExams?.length ?? 0) > 0) && (
+        <SessionDayStrip exams={dayExams ?? []} height={sessionHeight} />
+      )}
       <div className="p-2 space-y-2">
         {allClassNames.map(cn => {
           const slot = slotByClass.get(cn);
@@ -154,11 +164,12 @@ function DayColumn({ day, allClassNames, cancellationMap, isToday, nowMin, cellH
   );
 }
 
-function WeekGrid({ week, label, cancellations, now }: {
+function WeekGrid({ week, label, cancellations, now, exams }: {
   week: CurrentWeekDto;
   label?: string;
   cancellations?: ClassCancellationDto[];
   now: Date;
+  exams?: ExamDto[];
 }) {
   const allClassNames = [
     ...new Set(week.days.flatMap(d => d.slots.map(s => s.className ?? String(s.semesterClassId)))),
@@ -178,6 +189,13 @@ function WeekGrid({ week, label, cancellations, now }: {
   const withLinkRow = week.days.some(d => d.slots.some(sl => !!sl.linkToMeeting))
     || (cancellations ?? []).some(c => !!c.meetingLink);
   const gridCellHeight = cardHeight(useScheduleDisplay(), withLinkRow);
+
+  // Exams and credits falling inside this week. The strip gets one shared height so that
+  // a day with an exam does not push its lessons out of line with the other columns.
+  const examsOfWeek = useMemo(() => examsByDate(exams ?? []), [exams]);
+  const sessionHeight = sessionStripHeight(
+    Math.max(0, ...week.days.map(d => examsOfWeek.get(d.date)?.length ?? 0))
+  );
 
   // Phones get one day at a time: today if it is in this week, otherwise the first day
   const isMobile = useIsMobile();
@@ -201,6 +219,11 @@ function WeekGrid({ week, label, cancellations, now }: {
             {WEEK_TYPE_LABELS[week.weekType] ?? week.weekType}
           </span>
           <span className="text-sm text-gray-400">{formatDate(week.weekStart)} — {formatDate(week.weekEnd)}</span>
+          {week.days.every(d => d.isOutsideSemester) && (
+            <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-700">
+              {sessionHeight ? 'Сесія — занять немає' : 'Занять немає'}
+            </span>
+          )}
         </div>
       </div>
       {isMobile && selectedDay ? (
@@ -226,7 +249,7 @@ function WeekGrid({ week, label, cancellations, now }: {
               );
             })}
           </div>
-          {selectedDay.slots.length === 0 ? (
+          {selectedDay.slots.length === 0 && (examsOfWeek.get(selectedDay.date)?.length ?? 0) === 0 ? (
             <p className="p-8 text-center text-sm text-gray-400">Пар немає</p>
           ) : (
             <DayColumn
@@ -236,6 +259,7 @@ function WeekGrid({ week, label, cancellations, now }: {
               cancellationMap={cancelledByDate.get(selectedDay.date) ?? new Map()}
               isToday={selectedDay.date === todayDateStr}
               nowMin={nowMin}
+              dayExams={examsOfWeek.get(selectedDay.date)}
             />
           )}
         </div>
@@ -251,6 +275,8 @@ function WeekGrid({ week, label, cancellations, now }: {
               isToday={day.date === todayDateStr}
               nowMin={nowMin}
               cellHeight={gridCellHeight}
+              dayExams={examsOfWeek.get(day.date)}
+              sessionHeight={sessionHeight || undefined}
             />
           ))}
         </div>
@@ -299,11 +325,12 @@ export function SchedulePage({ profile, settings, onLogout, onUnauthorized, onAd
     if (selectedGroup) localStorage.setItem(STORAGE_GROUP_KEY, selectedGroup);
   }, [selectedGroup]);
 
-  // exams of the group on screen (for the countdown / session widgets)
+  // Exams of the group on screen. Always loaded — besides the countdown / session widgets
+  // they also fill the session strip inside the week grid.
   useEffect(() => {
-    if (!selectedGroup || !showExamWidgets) { setExams([]); return; }
+    if (!selectedGroup) { setExams([]); return; }
     getExams(selectedGroup).then(setExams).catch(() => setExams([]));
-  }, [selectedGroup, showExamWidgets]);
+  }, [selectedGroup]);
 
   const loadWeek = useCallback(async () => {
     if (!selectedGroup) return;
@@ -485,7 +512,7 @@ export function SchedulePage({ profile, settings, onLogout, onUnauthorized, onAd
       </div>
 
       <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {exams.length > 0 && (
+        {exams.length > 0 && showExamWidgets && (
           <div className="space-y-4 mb-6 print:hidden">
             {settings.showExamCountdown && <ExamCountdownCard exams={exams} />}
             {settings.showSessionTimeline && <SessionTimeline exams={exams} />}
@@ -508,13 +535,13 @@ export function SchedulePage({ profile, settings, onLogout, onUnauthorized, onAd
         )}
 
         {!loading && !error && viewMode === 'week' && week && (
-          <WeekGrid week={week} cancellations={cancellations} now={now} />
+          <WeekGrid week={week} cancellations={cancellations} now={now} exams={exams} />
         )}
 
         {!loading && !error && viewMode === 'semester' && semesterWeeks.length > 0 && (
           <div className="space-y-8">
             {semesterWeeks.map(w => (
-              <WeekGrid key={w.weekStart} week={w} cancellations={cancellations} now={now} />
+              <WeekGrid key={w.weekStart} week={w} cancellations={cancellations} now={now} exams={exams} />
             ))}
           </div>
         )}

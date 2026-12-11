@@ -217,6 +217,8 @@ export interface WeekDayDto {
   replacesDay: string | null;
   replacesWeekType: string | null;
   slots: ScheduleSlotDto[];
+  // Classes are over for this date — only the session is left
+  isOutsideSemester: boolean;
 }
 
 export interface CurrentWeekDto {
@@ -491,6 +493,9 @@ export interface ExamDto {
   isImported: boolean;
   isEdited: boolean;
   isDeleted: boolean;
+  origin: 'Manual' | 'Api' | 'Pdf';
+  // Called off, but still shown to students struck through (isDeleted hides it instead)
+  isCancelled: boolean;
 }
 
 export interface ExamRequest {
@@ -513,6 +518,23 @@ export interface ExamSyncResult {
   removed: number;
   remindersSent: number;
 }
+
+/** Result of re-reading the faculty's session PDFs (credits / exams). */
+export interface SessionSyncResult {
+  creditRows: number;
+  examRows: number;
+  added: number;
+  updated: number;
+  removed: number;
+  skippedLines: number;
+  unmatchedGroups: string[];
+  creditsUrl: string | null;
+  examsUrl: string | null;
+  warnings: string[];
+  remindersSent: number;
+}
+
+export type BulkExamAction = 'Cancel' | 'Uncancel' | 'Hide' | 'Restore' | 'SetDate';
 
 export async function getExams(group?: string): Promise<ExamDto[]> {
   const query = group ? `?group=${encodeURIComponent(group)}` : '';
@@ -563,6 +585,43 @@ export async function adminRestoreExam(id: string): Promise<void> {
 export async function adminSyncExams(): Promise<ExamSyncResult> {
   const r = await fetch(`${API_BASE_URL}/admin/exams/sync`, { method: 'POST', credentials: 'include' });
   if (!r.ok) throw new Error(await r.text() || 'Помилка синхронізації');
+  return r.json();
+}
+
+/** Re-reads the two session PDFs published by the dean's office. */
+export async function adminSyncSession(): Promise<SessionSyncResult> {
+  const r = await fetch(`${API_BASE_URL}/admin/exams/sync-session`, { method: 'POST', credentials: 'include' });
+  if (!r.ok) throw new Error(await r.text() || 'Помилка імпорту сесії');
+  return r.json();
+}
+
+export async function adminCancelExam(id: string, reason?: string): Promise<ExamDto> {
+  const r = await fetch(`${API_BASE_URL}/admin/exams/${id}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ reason: reason ?? null }),
+  });
+  if (!r.ok) throw new Error(await r.text() || 'Помилка скасування');
+  return r.json();
+}
+
+export async function adminUncancelExam(id: string): Promise<ExamDto> {
+  const r = await fetch(`${API_BASE_URL}/admin/exams/${id}/uncancel`, { method: 'POST', credentials: 'include' });
+  if (!r.ok) throw new Error(await r.text() || 'Помилка відновлення');
+  return r.json();
+}
+
+export async function adminBulkExams(
+  ids: string[], action: BulkExamAction, date?: string
+): Promise<{ affected: number }> {
+  const r = await fetch(`${API_BASE_URL}/admin/exams/bulk`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ ids, action, date: date ?? null }),
+  });
+  if (!r.ok) throw new Error(await r.text() || 'Помилка масової дії');
   return r.json();
 }
 
